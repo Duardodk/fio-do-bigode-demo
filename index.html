@@ -1,4 +1,5 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Financeiro · Barbearia Fio do Bigode</title><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#090909"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src data:; connect-src 'self'; manifest-src 'self'; child-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="fio-version" content="v2">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png">
 <link rel="icon" sizes="192x192" href="./icon-192.png">
@@ -726,7 +727,14 @@ function status(t){
  if(e&&e.textContent!=='Sessão temporária')e.textContent=t;
 }
 if(!('serviceWorker' in navigator)){status('Só online');return}
-navigator.serviceWorker.register('./sw.js',{scope:'./'}).then(function(){return navigator.serviceWorker.ready}).then(function(){status('Offline pronto')}).catch(function(){status('Sem cache offline')});
+var sw=navigator.serviceWorker;
+sw.register('./sw.js',{scope:'./',updateViaCache:'none'}).then(function(reg){
+ if(reg.active)status('Offline pronto');
+ function update(){if(navigator.onLine)reg.update().catch(function(){});}
+ window.addEventListener('online',update);
+ document.addEventListener('visibilitychange',function(){if(!document.hidden)update()});
+ return sw.ready;
+}).then(function(){status('Offline pronto')}).catch(function(){status(sw.controller?'Offline pronto':'Sem cache offline')});
 })();
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -54706,18 +54714,22 @@ It is disabled in production builds, so you don't need to worry about that.`);
         const defaults = { id: 'shop', name: 'Barbearia Fio do Bigode', phone: '', address: '', social: '', logo: '', color: '#FFB800', bg: '#090909', surface: '#191919', methods: JSON.stringify(methods) };
         ; // ./money.js
         const revenue = ['Cortes', 'Barbearia', 'Outros serviços', 'Produtos', 'Receitas adicionais'];
-        const costs = ['Aluguel', 'Água', 'Energia', 'Internet', 'Produtos e materiais', 'Equipamentos', 'Manutenção', 'Marketing', 'Comissões externas', 'Outras despesas'];
+        const costs = ['Aluguel', 'Água', 'Energia', 'Internet', 'Produtos e materiais', 'Equipamentos', 'Manutenção', 'Marketing', 'Outras despesas'];
         const money_sum = (rows, key) => rows.reduce((total, r) => total + r[key], 0);
-        function byMethod(rows, initial = 0) {
-            return Object.fromEntries(methods.map(m => [m, money_sum(rows.filter(r => r.method === m), 'amount') + (m === 'Dinheiro' ? initial : 0)]));
+        // Projetar valores antigos sem regravar a venda ou criar outra despesa.
+        function saleView(row) {
+            var _b;
+            const { commission, paidDay } = row, sale = __rest(row, ["commission", "paidDay"]);
+            return Object.assign(Object.assign({}, sale), { cost: ((_b = row.cost) !== null && _b !== void 0 ? _b : 0) + (commission !== null && commission !== void 0 ? commission : 0) });
         }
+        function staffView(_b) { var { kind, rate } = _b, staff = __rest(_b, ["kind", "rate"]); return staff; }
+        function paymentView(_b) { var { drawer } = _b, payment = __rest(_b, ["drawer"]); return payment; }
         async function entry(tx, c, u, d, type, amount, sale = '', expense = '') {
             if (!amount)
                 return;
-            const drawer = await tx.one('Drawer', { closed: '' });
             const method = pick(d.method, type === 'Estorno' ? methods : JSON.parse(c.methods));
-            const p = await tx.insert('Payment', { sale, expense, type, amount, day: today(), method, drawer: (drawer === null || drawer === void 0 ? void 0 : drawer.id) || '', created: iso() });
-            await common_log(tx, u, type, p.id, { sale, expense, amount, method, drawer: p.drawer, notes: str(d.notes || '', 500) });
+            const p = await tx.insert('Payment', { sale, expense, type, amount, day: today(), method, created: iso() });
+            await common_log(tx, u, type, p.id, { sale, expense, amount, method, notes: str(d.notes || '', 500) });
         }
         async function sell(tx, c, u, d) {
             var _b, _c;
@@ -54735,10 +54747,9 @@ It is disabled in production builds, so you don't need to worry about that.`);
             const cost = isService ? money_sum(services, 'cost') : num((_b = d.cost) !== null && _b !== void 0 ? _b : 0);
             const discount = num((_c = d.discount) !== null && _c !== void 0 ? _c : 0, gross);
             const total = num(gross - discount), received = num(d.received, total);
-            const commission = s ? s.kind === 'fixed' ? num(s.rate * services.length) : Math.round(s.rate * total / 10000) : 0;
             const customer = (d.person ? (await common_get(tx, 'Person', d.person)).id : d.phone ? (await person(tx, d, true)).id : '');
             const title = isService ? services.map(r => r.name).join(' + ') : str(d.title, 160, 2);
-            const data = { person: customer, staff: (s === null || s === void 0 ? void 0 : s.id) || '', items: JSON.stringify(services), title, category: isService ? 'Barbearia' : pick(d.category, revenue), day: today(), gross, discount, total, cost, commission, paidDay: '', kind: isService ? 'service' : 'extra', voidDay: '' };
+            const data = { person: customer, staff: (s === null || s === void 0 ? void 0 : s.id) || '', items: JSON.stringify(services), title, category: isService ? 'Barbearia' : pick(d.category, revenue), day: today(), gross, discount, total, cost, kind: isService ? 'service' : 'extra', voidDay: '' };
             const r = await tx.insert('Sale', data);
             await entry(tx, c, u, d, 'Recebimento', received, r.id);
             await common_log(tx, u, 'sale', r.id, Object.assign(Object.assign({}, data), { received }));
@@ -54765,51 +54776,29 @@ It is disabled in production builds, so you don't need to worry about that.`);
                 await common_log(tx, u, 'expense', r.id, data);
                 return {};
             }
-            if (a === 'payExpense' || a === 'commission') {
-                const comm = a === 'commission', table = comm ? 'Sale' : 'Expense';
-                const r = await common_get(tx, table, d.id);
-                const amount = comm ? r.commission : r.amount;
-                check(!r.paidDay && !r.voidDay && amount > 0, 'Lançamento já baixado ou inválido.', 409);
-                await tx.update(table, r.id, { paidDay: today() });
-                await entry(tx, c, u, d, comm ? 'Comissão' : 'Despesa', -amount, comm ? r.id : '', comm ? '' : r.id);
+            if (a === 'payExpense') {
+                const r = await common_get(tx, 'Expense', d.id);
+                check(!r.paidDay && !r.voidDay && r.amount > 0, 'Lançamento já baixado ou inválido.', 409);
+                await tx.update('Expense', r.id, { paidDay: today() });
+                await entry(tx, c, u, d, 'Despesa', -r.amount, '', r.id);
                 return {};
             }
             if (a === 'void') {
                 const sale = pick(d.kind, ['sale', 'expense']) === 'sale', table = sale ? 'Sale' : 'Expense';
                 const r = await common_get(tx, table, d.id);
                 check(!r.voidDay, 'Já estornado.', 409);
-                if (sale && r.paidDay)
-                    check(d.refundCommission === true, 'Confirme a devolução da comissão antes do estorno.');
+                const payments = await tx.list('Payment', sale ? { sale: r.id } : { expense: r.id });
+                if (sale && payments.some(p => p.amount < 0))
+                    check(d.refundLinked === true, 'Confirme a devolução das saídas vinculadas.');
                 const reason = str(d.reason, 300, 4);
                 await tx.update(table, r.id, { voidDay: today() });
-                for (const p of await tx.list('Payment', sale ? { sale: r.id } : { expense: r.id })) {
+                for (const p of payments) {
                     await entry(tx, c, u, { method: p.method, notes: reason }, 'Estorno', -p.amount, p.sale, p.expense);
                 }
-                await common_log(tx, u, 'void', r.id, { reason, table, amount: (_b = r.total) !== null && _b !== void 0 ? _b : r.amount, returnedCommission: sale && r.paidDay ? r.commission : 0 });
+                await common_log(tx, u, 'void', r.id, { reason, table, amount: (_b = r.total) !== null && _b !== void 0 ? _b : r.amount });
                 return {};
             }
-            const current = await tx.one('Drawer', { closed: '' });
-            if (a === 'open') {
-                check(!current, 'Há um caixa aberto.', 409);
-                const r = await tx.insert('Drawer', { day: today(), initial: num(d.amount), opened: iso(), closed: '', expected: '{}', counted: '{}', diff: 0, notes: '' });
-                await common_log(tx, u, a, r.id, { initial: r.initial });
-                return {};
-            }
-            check(current, 'Abra o caixa primeiro.');
-            if (a === 'adjust') {
-                const kind = pick(d.type, ['Sangria', 'Suprimento']);
-                const value = num(d.amount, 100000000, 1) * (kind === 'Sangria' ? -1 : 1);
-                await entry(tx, Object.assign(Object.assign({}, c), { methods: JSON.stringify(methods) }), u, Object.assign(Object.assign({}, d), { method: 'Dinheiro' }), kind, value);
-                return {};
-            }
-            check(a === 'close', 'Ação desconhecida.');
-            const expected = byMethod(await tx.list('Payment', { drawer: current.id }), current.initial);
-            let diff = 0;
-            const counted = Object.fromEntries(methods.map(m => { var _b; const v = num((_b = d.counted) === null || _b === void 0 ? void 0 : _b[m], 2000000000, -2000000000); diff += v - expected[m]; return [m, v]; }));
-            const data = { expected: JSON.stringify(expected), counted: JSON.stringify(counted), closed: iso(), diff: num(diff, 2147483647, -2147483647), notes: str(d.notes || '', 500) };
-            await tx.update('Drawer', current.id, data);
-            await common_log(tx, u, 'close', current.id, data);
-            return {};
+            check(false, 'Ação desconhecida.');
         }
         ; // ./admin.js
         async function save(tx, c, u, d) {
@@ -54833,8 +54822,7 @@ It is disabled in production builds, so you don't need to worry about that.`);
                 return {};
             }
             else if (table === 'Staff') {
-                const kind = pick(d.kind, ['percent', 'fixed']);
-                data = { name, active, kind, rate: num(d.rate, kind === 'percent' ? 10000 : 10000000), phone: d.phone ? phone(d.phone) : '', photo: photo(d.photo), specialty: str(d.specialty || '', 180) };
+                data = { name, active, phone: d.phone ? phone(d.phone) : '', photo: photo(d.photo), specialty: str(d.specialty || '', 180) };
             }
             else if (table === 'Service') {
                 const staff = ids(d.staff);
@@ -54862,7 +54850,7 @@ It is disabled in production builds, so you don't need to worry about that.`);
         ; // ./storage.js
         const prefix = 'fio.bigode.pages.v1.';
         const logo = document.getElementById('original').textContent.trim();
-        const names = ['Config', 'Person', 'Staff', 'Service', 'Expense', 'Sale', 'Payment', 'Drawer', 'Audit'];
+        const names = ['Config', 'Person', 'Staff', 'Service', 'Expense', 'Sale', 'Payment', 'Audit'];
         const user = { id: 'local', name: 'Fio do Bigode', role: 'admin' };
         let storage_mode = 'demo', storage_current = null, raw = null, cache = {}, available = true;
         try {
@@ -54930,23 +54918,16 @@ It is disabled in production builds, so you don't need to worry about that.`);
                 ok(/^#[0-9a-f]{6}$/i.test(c[k]));
             image(c.logo);
             ok(arr(c.methods).length && arr(c.methods).every(m => methods.includes(m)));
-            for (const s of db.Staff) {
+            for (const s of db.Staff)
                 image(s.photo);
-                ok(number(s.rate) && ['fixed', 'percent'].includes(s.kind));
-            }
             for (const s of db.Service)
                 ok(number(s.minutes) && number(s.price) && arr(s.staff).every(id));
             for (const r of db.Sale)
-                ok(number(r.total) && r.total === r.gross - r.discount && number(r.commission) && arr(r.items).every(it => id(it.id) && typeof it.name === 'string' && number(it.price)));
+                ok(number(r.total) && r.total === r.gross - r.discount && (r.commission == null || number(r.commission) && r.commission >= 0) && arr(r.items).every(it => id(it.id) && typeof it.name === 'string' && number(it.price)));
             for (const p of db.Payment)
                 ok(methods.includes(p.method) && number(p.amount));
             for (const r of db.Audit)
                 JSON.parse(r.detail);
-            ok(db.Drawer.filter(d => !d.closed).length <= 1);
-            for (const d of db.Drawer) {
-                JSON.parse(d.expected);
-                JSON.parse(d.counted);
-            }
             return db;
         }
         function encoded(db) {
@@ -54992,8 +54973,8 @@ It is disabled in production builds, so you don't need to worry about that.`);
             for (const p of r.Payment)
                 if (p.type === 'Recebimento')
                     received.set(p.sale, (received.get(p.sale) || 0) + p.amount);
-            return { c: r.Config[0], u: Object.assign(Object.assign({}, user), { name: demo() ? 'Demonstração' : 'Meus dados' }), today: today(), people: r.Person, staff: r.Staff, services: r.Service,
-                sales: r.Sale.map(s => (Object.assign(Object.assign({}, s), { received: received.get(s.id) || 0 }))), payments: r.Payment, expenses: r.Expense, drawers: r.Drawer, users: [user], audit: r.Audit.slice(-500).reverse() };
+            return { c: r.Config[0], u: Object.assign(Object.assign({}, user), { name: demo() ? 'Demonstração' : 'Meus dados' }), today: today(), people: r.Person, staff: r.Staff.map(staffView), services: r.Service,
+                sales: r.Sale.map(s => (Object.assign(Object.assign({}, saleView(s)), { received: received.get(s.id) || 0 }))), payments: r.Payment.map(paymentView), expenses: r.Expense, users: [user], audit: r.Audit.slice(-500).reverse() };
         }
         async function api(action, d = {}) {
             if (action === 'snapshot') {
@@ -55044,7 +55025,7 @@ It is disabled in production builds, so you don't need to worry about that.`);
             return true;
         }
         ; // ./ui.js
-        const S = { page: 'dashboard', cal: 'day', filter: '', period: 'month', popup: '', q: '', report: 0, compact: false, menu: false };
+        const ui_S = { page: 'dashboard', cal: 'day', filter: '', period: 'month', popup: '', q: '', report: 0, compact: false, menu: false };
         const statuses = { pending: 'Pendente', confirmed: 'Confirmado', running: 'Em atendimento', done: 'Concluído', cancelled: 'Cancelado', absent: 'Não compareceu' };
         const roles = { admin: 'Administrador', barber: 'Barbeiro', reception: 'Recepcionista' };
         const weekdays = ( /* unused pure expression or super */null && (['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']));
@@ -55057,7 +55038,7 @@ It is disabled in production builds, so you don't need to worry about that.`);
         const ui_money = (v) => Math.round(Number(String(v || 0).replace(',', '.')) * 100);
         const list = (s) => JSON.parse(s || '[]');
         const ui_sum = (rows, k) => rows.reduce((n, x) => n + (x[k] || 0), 0);
-        const find = (k, id) => { var _b; return (_b = S[k]) === null || _b === void 0 ? void 0 : _b.find((x) => x.id === id); };
+        const find = (k, id) => { var _b; return (_b = ui_S[k]) === null || _b === void 0 ? void 0 : _b.find((x) => x.id === id); };
         const who = (k, id) => { var _b; return ((_b = find(k, id)) === null || _b === void 0 ? void 0 : _b.name) || '—'; };
         const esc = (s) => String(s !== null && s !== void 0 ? s : '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
         const icon = (name, size = 19) => `<svg class="ico" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><use href="#${name}"/></svg>`;
@@ -55069,12 +55050,12 @@ It is disabled in production builds, so you don't need to worry about that.`);
         const options = (rows, v = '') => rows.map(r => { const [key, label] = Array.isArray(r) ? r : [r, r]; return `<option value="${esc(key)}" ${key === v ? 'selected' : ''}>${esc(label)}</option>`; }).join('');
         const ui_select = (label, k, rows, v = '', req = true) => `<label>${esc(label)}<select name="${k}" ${req ? 'required' : ''}>${options(rows, v)}</select></label>`;
         const choices = (label, k, rows, values = []) => `<fieldset><legend>${label}</legend><div class="wrap">${rows.map(r => { const [id, name] = Array.isArray(r) ? r : [r, r]; return `<label class="tick"><input type="checkbox" name="${k}" value="${esc(id)}" ${values.includes(id) ? 'checked' : ''}>${esc(name)}</label>`; }).join('') || '<small>Nenhum cadastro disponível.</small>'}</div></fieldset>`;
-        const ui_pairs = (key, onlyActive = false) => S[key].filter((x) => !onlyActive || x.active).map((x) => [x.id, x.name]);
+        const ui_pairs = (key, onlyActive = false) => ui_S[key].filter((x) => !onlyActive || x.active).map((x) => [x.id, x.name]);
         const duo = (a, b) => `<div class="duo">${a}${b}</div>`;
         const ui_empty = (msg, i = 'CalendarDays') => `<div class="empty">${icon(i, 27)}<span>${esc(msg)}</span></div>`;
         const badge = (key) => `<span class="badge ${key}">${statuses[key]}</span>`;
         const ui_line = (a, b) => `<div class="line"><span>${esc(a)}</span><strong>${esc(b)}</strong></div>`;
-        const ui_logo = () => `<div class="brand">${S.c.logo ? `<img alt="${esc(S.c.name)}" src="${S.c.logo}">` : `<span class="seal">${icon('Scissors', 24)}</span>`}<div><small>BARBEARIA</small><strong>${esc(S.c.name.replace(/^Barbearia\s+/i, ''))}</strong></div></div>`;
+        const ui_logo = () => `<div class="brand">${ui_S.c.logo ? `<img alt="${esc(ui_S.c.name)}" src="${ui_S.c.logo}">` : `<span class="seal">${icon('Scissors', 24)}</span>`}<div><small>BARBEARIA</small><strong>${esc(ui_S.c.name.replace(/^Barbearia\s+/i, ''))}</strong></div></div>`;
         const avatar = (r) => (r === null || r === void 0 ? void 0 : r.photo) ? `<img class="avatar" alt="" src="${r.photo}">` : `<span class="avatar">${esc((r === null || r === void 0 ? void 0 : r.name.slice(0, 1).toUpperCase()) || '•')}</span>`;
         const title = (title, action = '') => `<div class="section"><h3>${esc(title)}</h3>${action}</div>`;
         const card = (titleText, body, action = '') => `<section class="card">${title(titleText, action)}${body}</section>`;
@@ -55083,9 +55064,9 @@ It is disabled in production builds, so you don't need to worry about that.`);
             return `<div class="overlay"><article class="dialog" role="dialog" aria-modal="true" aria-label="${esc(label)}"><header>${title(label, btn('close', '', 'X', 'ghost'))}</header>${form ? `<form data-form="${form}" class="stack">${body}<div class="foot">${btn('close', 'Voltar')}${ui_submit(save)}</div></form>` : body}</article></div>`;
         }
         function theme() {
-            document.title = S.c.name;
+            document.title = ui_S.c.name;
             for (const k of ['color', 'bg', 'surface'])
-                document.documentElement.style.setProperty('--' + k, S.c[k]);
+                document.documentElement.style.setProperty('--' + k, ui_S.c[k]);
         }
         function toast(msg, error = false) {
             var _b;
@@ -55120,10 +55101,10 @@ It is disabled in production builds, so you don't need to worry about that.`);
             return { w: canvas.width, h: canvas.height, data: atob(canvas.toDataURL('image/jpeg', .94).split(',')[1]) };
         }
         async function buildPDF(rows, title) {
-            const logo = await brand(S.c.logo), objects = ['', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
+            const logo = await brand(ui_S.c.logo), objects = ['', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
             if (logo)
                 objects.push(`<< /Type /XObject /Subtype /Image /Width ${logo.w} /Height ${logo.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${logo.data.length} >>\nstream\n${logo.data}\nendstream`);
-            const pages = [], gold = S.c.color.slice(1).match(/../g).map((s) => (parseInt(s, 16) / 255).toFixed(3)).join(' ');
+            const pages = [], gold = ui_S.c.color.slice(1).match(/../g).map((s) => (parseInt(s, 16) / 255).toFixed(3)).join(' ');
             let pdf = '', y = 0;
             const rect = (x, y, w, h, color) => { pdf += `${color} rg ${x} ${595 - y - h} ${w} ${h} re f\n`; };
             const label = (s, x, y, size = 10, bold = false, color = '0.1 0.1 0.1') => { pdf += `BT /F${bold ? 2 : 1} ${size} Tf ${color} rg ${x} ${595 - y} Td (${textBytes(String(s))}) Tj ET\n`; };
@@ -55146,9 +55127,9 @@ It is disabled in production builds, so you don't need to worry about that.`);
                     const f = Math.min(65 / logo.w, 65 / logo.h);
                     pdf += `q ${logo.w * f} 0 0 ${logo.h * f} 32 ${553 - logo.h * f / 2} cm /Logo Do Q\n`;
                 }
-                label(S.c.name.slice(0, 55), logo ? 111 : 32, 32, 12, true, gold);
+                label(ui_S.c.name.slice(0, 55), logo ? 111 : 32, 32, 12, true, gold);
                 label(title, logo ? 111 : 32, 61, 20, true, '1 1 1');
-                label(br(S.from) + ' a ' + br(S.to), 658, 48, 11, false, '1 1 1');
+                label(br(ui_S.from) + ' a ' + br(ui_S.to), 658, 48, 11, false, '1 1 1');
                 rect(32, 109, 778, 27, '0.91 0.91 0.91');
                 rows[0].forEach((h, i) => label(h, 42 + i * width, 127, 10, true));
                 y = 136;
@@ -55183,31 +55164,31 @@ It is disabled in production builds, so you don't need to worry about that.`);
             return Uint8Array.from(body, ch => ch.charCodeAt(0));
         }
         async function downloadPDF() {
-            const data = await buildPDF(S.export, document.querySelector('.print h3').textContent || 'Relatório');
+            const data = await buildPDF(ui_S.export, document.querySelector('.print h3').textContent || 'Relatório');
             const a = document.createElement('a');
-            a.download = 'Fio-' + S.report + '-' + S.from + '.pdf';
+            a.download = 'Fio-' + ui_S.report + '-' + ui_S.from + '.pdf';
             a.href = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }));
             a.click();
             setTimeout(() => URL.revokeObjectURL(a.href), 2500);
         }
         ; // ./metrics.js
         function metrics_range(period, day) {
-            S.period = period;
+            ui_S.period = period;
             const w = add(day, -((dow(day) + 6) % 7));
-            S.from = period === 'week' ? w : period === 'month' ? day.slice(0, 8) + '01' : day;
-            S.to = period === 'week' ? add(w, 6) : period === 'month' ? new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7), 0)).toISOString().slice(0, 10) : day;
+            ui_S.from = period === 'week' ? w : period === 'month' ? day.slice(0, 8) + '01' : day;
+            ui_S.to = period === 'week' ? add(w, 6) : period === 'month' ? new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7), 0)).toISOString().slice(0, 10) : day;
         }
-        const between = (r) => r.day >= S.from && r.day <= S.to;
+        const between = (r) => r.day >= ui_S.from && r.day <= ui_S.to;
         const valid = (r) => !r.voidDay && between(r);
-        const periodBar = () => `<div class="toolbar"><div class="seg">${Object.entries({ day: 'Hoje', week: 'Semana', month: 'Mês', custom: 'Personalizado' }).map(([k, label]) => btn('period', label, '', S.period === k ? 'selected' : '', k)).join('')}</div>${S.period === 'custom' ? `<form class="dates" data-form="dates">${input('De', 'from', S.from, 'date')}${input('Até', 'to', S.to, 'date')}<button>Aplicar</button></form>` : `<small>${br(S.from)} – ${br(S.to)}</small>`}</div>`;
+        const periodBar = () => `<div class="toolbar"><div class="seg">${Object.entries({ day: 'Hoje', week: 'Semana', month: 'Mês', custom: 'Personalizado' }).map(([k, label]) => btn('period', label, '', ui_S.period === k ? 'selected' : '', k)).join('')}</div>${ui_S.period === 'custom' ? `<form class="dates" data-form="dates">${input('De', 'from', ui_S.from, 'date')}${input('Até', 'to', ui_S.to, 'date')}<button>Aplicar</button></form>` : `<small>${br(ui_S.from)} – ${br(ui_S.to)}</small>`}</div>`;
         function metrics(sales, expenses, payments) {
-            const gross = ui_sum(sales, 'total'), cost = ui_sum(sales, 'cost'), commission = ui_sum(sales, 'commission'), ops = ui_sum(expenses, 'amount');
-            const profit = gross - cost - commission - ops;
-            return { gross, cost, commission, ops, profit, out: ops + cost + commission, margin: gross ? profit / gross * 100 : 0, due: gross - ui_sum(sales, 'received'), received: ui_sum(payments.filter(p => p.type === 'Recebimento' || p.type === 'Estorno' && p.sale && p.amount < 0), 'amount'), balance: ui_sum(payments, 'amount'), count: sales.filter(r => r.kind === 'service').length };
+            const gross = ui_sum(sales, 'total'), cost = ui_sum(sales, 'cost'), ops = ui_sum(expenses, 'amount');
+            const profit = gross - cost - ops;
+            return { gross, cost, ops, profit, out: ops + cost, margin: gross ? profit / gross * 100 : 0, due: gross - ui_sum(sales, 'received'), received: ui_sum(payments.filter(p => p.type === 'Recebimento' || p.type === 'Estorno' && p.sale && p.amount < 0), 'amount'), count: sales.filter(r => r.kind === 'service').length };
         }
-        function calc(from = S.from, to = S.to) {
+        function calc(from = ui_S.from, to = ui_S.to) {
             const inPeriod = (s) => !s.voidDay && s.day >= from && s.day <= to;
-            return metrics(S.sales.filter(inPeriod), S.expenses.filter(inPeriod), S.payments.filter(inPeriod));
+            return metrics(ui_S.sales.filter(inPeriod), ui_S.expenses.filter(inPeriod), ui_S.payments.filter(inPeriod));
         }
         function metrics_group(rows, k) {
             const m = new Map();
@@ -55236,25 +55217,25 @@ It is disabled in production builds, so you don't need to worry about that.`);
             return `<div class="kpis" data-count="${rows.length}">${rows.map(([label, value, i, sub]) => `<div class="kpi"><div>${esc(label)}${icon(i, 18)}</div><strong>${esc(value)}</strong>${sub ? '<small>' + esc(sub) + '</small>' : ''}</div>`).join('')}</div>`;
         }
         function dashboard() {
-            const m = calc(), len = Math.round((Date.parse(S.to) - Date.parse(S.from)) / 86400000) + 1;
-            const prev = calc(add(S.from, -len), add(S.from, -1));
+            const m = calc(), len = Math.round((Date.parse(ui_S.to) - Date.parse(ui_S.from)) / 86400000) + 1;
+            const prev = calc(add(ui_S.from, -len), add(ui_S.from, -1));
             const cmp = (k) => prev[k] ? ((m[k] - prev[k]) * 100 / Math.abs(prev[k])).toFixed(1).replace('.', ',') + '% vs. anterior' : 'Anterior · ' + fmt(prev[k]);
-            const month = S.today.slice(0, 7);
-            const sales = S.sales.filter(valid);
+            const month = ui_S.today.slice(0, 7);
+            const sales = ui_S.sales.filter(valid);
             const recent = sales.slice().reverse().slice(0, 5);
             const pop = allocation(sales);
-            const perf = S.staff.map((s) => { const rows = sales.filter((r) => r.staff === s.id); return [esc(s.name), String(rows.length), fmt(ui_sum(rows, 'total'))]; });
+            const perf = ui_S.staff.map((s) => { const rows = sales.filter((r) => r.staff === s.id); return [esc(s.name), String(rows.length), fmt(ui_sum(rows, 'total'))]; });
             return periodBar() + kpis([['Faturamento', fmt(m.gross), 'Wallet', cmp('gross')], ['Despesas totais', fmt(m.out), 'TrendingDown', cmp('out')], ['Lucro estimado', fmt(m.profit), 'TrendingUp', cmp('profit')], ['A receber', fmt(m.due), 'Clock', cmp('due')]]) +
                 `<div class="dash">${card('Resultado do período', `<div class="legend"><span>Faturamento</span><span>Despesas</span><span>Lucro</span></div><div id="chart"></div>`)}${card('Últimas vendas', recent.length ? recent.map((s) => '<div class="booking"><strong>' + br(s.day).slice(0, 5) + '</strong><div><b>' + esc(s.title) + '</b><small>' + esc(s.person ? who('people', s.person) : 'Consumidor final') + '</small></div><b>' + fmt(s.total) + '</b></div>').join('') : ui_empty('Nenhuma venda neste período.', 'Receipt'), btn('go', 'Financeiro', 'ArrowUpRight', 'mini ghost', 'finance'))}</div>` +
-                kpis([['Hoje · faturamento', fmt(calc(S.today, S.today).gross), 'Wallet'], ['Mês atual', fmt(calc(month + '-01', month + '-31').gross), 'CalendarDays'], ['Atendimentos', m.count, 'Scissors']]) +
+                kpis([['Hoje · faturamento', fmt(calc(ui_S.today, ui_S.today).gross), 'Wallet'], ['Mês atual', fmt(calc(month + '-01', month + '-31').gross), 'CalendarDays'], ['Atendimentos', m.count, 'Scissors']]) +
                 `<div class="duo">${card('Serviços mais procurados', table(['Serviço', 'Atendimentos', 'Receita'], pop.map(r => [esc(r.name), r.count, fmt(r.total)])))}${card('Por profissional', table(['Barbeiro', 'Atendimentos', 'Receita'], perf))}</div>`;
         }
         function chartData() {
             const data = [];
-            const days = (Date.parse(S.to) - Date.parse(S.from)) / 86400000 + 1;
+            const days = (Date.parse(ui_S.to) - Date.parse(ui_S.from)) / 86400000 + 1;
             const stride = Math.max(1, Math.ceil(days / 31));
-            for (let day = S.from; day <= S.to; day = add(day, stride)) {
-                const to = add(day, stride - 1), m = calc(day, to > S.to ? S.to : to);
+            for (let day = ui_S.from; day <= ui_S.to; day = add(day, stride)) {
+                const to = add(day, stride - 1), m = calc(day, to > ui_S.to ? ui_S.to : to);
                 data.push({ date: br(day).slice(0, 5), Faturamento: m.gross / 100, Despesas: m.out / 100, Lucro: m.profit / 100 });
             }
             return data;
@@ -55270,45 +55251,43 @@ It is disabled in production builds, so you don't need to worry about that.`);
  ${keys.map((k, j) => { const pts = data.map((d, i) => x(i) + ',' + y(d[k])).join(' '), color = ['var(--color)', '#f27870', '#56c69b'][j]; return (!j ? `<polygon points="65,208 ${pts} ${x(data.length - 1)},208" fill="url(#gradient)"/>` : '') + `<polyline points="${pts}" stroke="${color}" stroke-width="2.5" fill="none"/>` + data.map((d, i) => `<circle cx="${x(i)}" cy="${y(d[k])}" r="${data.length > 10 ? 2.5 : 4}" fill="${color}"><title>${d.date} · ${k} · ${fmt(d[k] * 100)}</title></circle>`).join(''); }).join('')}</svg>`;
         }
         function report() {
-            const s = S.sales.filter(valid), m = calc();
-            const headings = ['Financeiro', 'Atendimentos', 'Faturamento por serviço', 'Faturamento por barbeiro', 'Comissões', 'Despesas', 'Fechamentos de caixa', 'Valores a receber', 'Clientes recorrentes'];
+            const s = ui_S.sales.filter(valid), m = calc();
+            const headings = ['Financeiro', 'Atendimentos', 'Faturamento por serviço', 'Faturamento por barbeiro', 'Despesas', 'Valores a receber', 'Clientes recorrentes'];
             const staff = (r) => who('staff', r.staff);
             const data = [
-                [['Indicador', 'Valor'], [['Faturamento', fmt(m.gross)], ['Custos', fmt(m.cost)], ['Operacionais', fmt(m.ops)], ['Comissões', fmt(m.commission)], ['Lucro estimado', fmt(m.profit)], ['Margem', m.margin.toFixed(2) + '%'], ['Recebimentos no período', fmt(m.received)], ['A receber das vendas', fmt(m.due)], ['Movimento líquido de caixa', fmt(m.balance)]]],
+                [['Indicador', 'Valor'], [['Faturamento', fmt(m.gross)], ['Custos', fmt(m.cost)], ['Operacionais', fmt(m.ops)], ['Lucro estimado', fmt(m.profit)], ['Margem', m.margin.toFixed(2) + '%'], ['Recebimentos no período', fmt(m.received)], ['A receber das vendas', fmt(m.due)]]],
                 [['Data', 'Cliente', 'Barbeiro', 'Serviços', 'Situação'], s.filter((r) => r.kind === 'service').map((r) => [br(r.day), who('people', r.person), staff(r), r.title, 'Concluído · balcão'])],
                 [['Serviço', 'Quantidade', 'Faturamento'], allocation(s).map(r => [r.name, r.count, fmt(r.total)])],
                 [['Barbeiro', 'Atendimentos', 'Faturamento'], metrics_group(s, 'staff').map(([id, n]) => [who('staff', id), n, fmt(ui_sum(s.filter((r) => r.staff === id), 'total'))])],
-                [['Data', 'Barbeiro', 'Gerada', 'Paga em'], s.filter((r) => r.commission).map((r) => [br(r.day), staff(r), fmt(r.commission), r.paidDay ? br(r.paidDay) : 'Pendente'])],
-                [['Data', 'Descrição', 'Categoria', 'Valor', 'Pago em'], S.expenses.filter(valid).map((r) => [br(r.day), r.title, r.category, fmt(r.amount), r.paidDay ? br(r.paidDay) : 'Pendente'])],
-                [['Fechamento', 'Inicial', 'Esperado', 'Informado', 'Diferença'], S.drawers.filter((r) => r.closed && between(r)).map((r) => [dt(r.closed), fmt(r.initial), fmt(Object.values(JSON.parse(r.expected)).reduce((a, b) => a + b, 0)), fmt(Object.values(JSON.parse(r.counted)).reduce((a, b) => a + b, 0)), fmt(r.diff)])],
+                [['Data', 'Descrição', 'Categoria', 'Valor', 'Pago em'], ui_S.expenses.filter(valid).map((r) => [br(r.day), r.title, r.category, fmt(r.amount), r.paidDay ? br(r.paidDay) : 'Pendente'])],
                 [['Data', 'Cliente', 'Descrição', 'Em aberto'], s.filter((r) => r.total > r.received).map((r) => [br(r.day), who('people', r.person), r.title, fmt(r.total - r.received)])],
                 [['Cliente', 'Visitas', 'Gasto'], metrics_group(s.filter((r) => r.kind === 'service'), 'person').filter(([, n]) => n > 1).map(([id, n]) => [who('people', id), n, fmt(ui_sum(s.filter((r) => r.person === id), 'total'))])]
             ];
-            const [headers, rows] = data[S.report];
-            S.export = [headers, ...rows];
-            return periodBar() + `<div class="toolbar">${ui_select('Relatório', 'report', headings.map((k, i) => [i, k]), S.report)}<div class="wrap">${btn('csv', 'CSV', 'FileSpreadsheet')}${btn('print', 'Imprimir', 'Printer')}${btn('pdf', 'PDF', 'FileDown', 'primary')}</div></div><article class="print"><div class="printhead">${ui_logo()}<p>${br(S.from)} a ${br(S.to)}</p></div>${card(headings[S.report], table(headers, rows.map(r => r.map(esc))))}</article>`;
+            const [headers, rows] = data[ui_S.report];
+            ui_S.export = [headers, ...rows];
+            return periodBar() + `<div class="toolbar">${ui_select('Relatório', 'report', headings.map((k, i) => [i, k]), ui_S.report)}<div class="wrap">${btn('csv', 'CSV', 'FileSpreadsheet')}${btn('print', 'Imprimir', 'Printer')}${btn('pdf', 'PDF', 'FileDown', 'primary')}</div></div><article class="print"><div class="printhead">${ui_logo()}<p>${br(ui_S.from)} a ${br(ui_S.to)}</p></div>${card(headings[ui_S.report], table(headers, rows.map(r => r.map(esc))))}</article>`;
         }
         function csv() {
-            const text = S.export.map((row) => row.map(v => '"' + (/^[=+@\t\r-]/.test(String(v)) ? "'" : '') + String(v).split('"').join('""') + '"').join(';')).join('\r\n');
+            const text = ui_S.export.map((row) => row.map(v => '"' + (/^[=+@\t\r-]/.test(String(v)) ? "'" : '') + String(v).split('"').join('""') + '"').join(';')).join('\r\n');
             const a = document.createElement('a');
-            a.download = 'Fio-' + S.report + '-' + S.from + '.csv';
+            a.download = 'Fio-' + ui_S.report + '-' + ui_S.from + '.csv';
             a.href = URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'text/csv;charset=utf-8' }));
             a.click();
             setTimeout(() => URL.revokeObjectURL(a.href), 1000);
         }
         ; // ./management.js
         const mine = () => S.u.role === 'barber';
-        const admin = () => S.u.role === 'admin';
+        const admin = () => ui_S.u.role === 'admin';
         const records = { people: ['Cliente', 'Person', 'Clientes'], staff: ['Barbeiro', 'Staff', 'Barbeiros'], services: ['Serviço', 'Service', 'Serviços'] };
         function registry() {
-            const key = S.page, all = S[key];
-            const rows = all.map((r) => [`<div class="identity">${avatar(r)}<b>${esc(r.name)}</b></div>`, ...(key === 'people' ? [esc(r.phone), btn('client', 'Histórico', 'History', 'mini', r.id)] : key === 'staff' ? [esc(r.specialty), r.kind === 'fixed' ? fmt(r.rate) : (r.rate / 100) + '%', r.active ? 'Ativo' : 'Inativo'] : key === 'users' ? [esc(r.email), roles[r.role], r.active ? 'Ativo' : 'Inativo'] : [fmt(r.price), r.minutes + ' min', r.active ? 'Ativo' : 'Inativo']), btn('edit', 'Editar', 'Pencil', 'mini', r.id)]);
-            const headings = { people: ['WhatsApp', 'Visitas'], users: ['E-mail', 'Perfil', 'Situação'], staff: ['Especialidade', 'Comissão', 'Situação'], services: ['Preço', 'Duração', 'Situação'] };
+            const key = ui_S.page, all = ui_S[key];
+            const rows = all.map((r) => [`<div class="identity">${avatar(r)}<b>${esc(r.name)}</b></div>`, ...(key === 'people' ? [esc(r.phone), btn('client', 'Histórico', 'History', 'mini', r.id)] : key === 'staff' ? [esc(r.specialty), r.active ? 'Ativo' : 'Inativo'] : key === 'users' ? [esc(r.email), roles[r.role], r.active ? 'Ativo' : 'Inativo'] : [fmt(r.price), r.minutes + ' min', r.active ? 'Ativo' : 'Inativo']), btn('edit', 'Editar', 'Pencil', 'mini', r.id)]);
+            const headings = { people: ['WhatsApp', 'Visitas'], users: ['E-mail', 'Perfil', 'Situação'], staff: ['Especialidade', 'Situação'], services: ['Preço', 'Duração', 'Situação'] };
             return `<div class="search">${icon('Search')}<input type="search" placeholder="Pesquisar por nome ou contato" name="search"></div>` + card(records[key][2] + ' · ' + all.length, table(['Nome', ...headings[key], ''], rows, 'Ainda não há cadastros.'));
         }
         function management_history(p) {
             var _b;
-            const rows = S.sales.filter((r) => r.person === p.id && !r.voidDay);
+            const rows = ui_S.sales.filter((r) => r.person === p.id && !r.voidDay);
             const visits = rows.filter((r) => r.kind === 'service').sort((a, b) => b.day.localeCompare(a.day));
             const fav = metrics_group(visits, 'staff')[0];
             return modal(p.name, `<div class="stack">${ui_line("WhatsApp", p.phone)}<p>${esc(p.notes)}</p>
@@ -55318,7 +55297,7 @@ It is disabled in production builds, so you don't need to worry about that.`);
         const upload = (label, current) => `<label>${label} ${current ? '<img class="avatar" alt="" src="' + current + '">' : ''}<input type="file" name="picture" accept="image/png,image/jpeg,image/webp"></label>${current ? choices('', 'removeImg', ['Remover imagem']) : ''}`;
         function edit() {
             var _b;
-            const key = S.page, r = find(key, S.edit) || {};
+            const key = ui_S.page, r = find(key, ui_S.edit) || {};
             let fields = input('Nome', 'name', r.name);
             if (key !== 'people')
                 fields += ui_select('Situação', 'active', [['1', 'Ativo'], ['0', 'Inativo']], String((_b = r.active) !== null && _b !== void 0 ? _b : 1));
@@ -55327,17 +55306,17 @@ It is disabled in production builds, so you don't need to worry about that.`);
             if (key === 'services')
                 fields += ui_area('Descrição', 'description', r.description) + duo(cash('Preço (R$)', 'price', r.price), cash('Custo estimado (R$)', 'cost', r.cost, false)) + input('Duração em minutos', 'minutes', r.minutes, 'number', true, 'min="1" max="720"') + choices('Profissionais', 'staff', ui_pairs('staff'), list(r.staff));
             if (key === 'staff')
-                fields += upload('Foto opcional', r.photo) + input('Telefone', 'phone', r.phone, 'tel', false) + input('Especialidades', 'specialty', r.specialty, 'text', false) + duo(ui_select('Comissão', 'kind', [['percent', 'Percentual (%)'], ['fixed', 'Fixa por serviço (R$)']], r.kind), cash('Percentual ou valor', 'rate', r.rate || 0)) + choices('Serviços', 'services', ui_pairs('services'), S.services.filter((s) => list(s.staff).includes(r.id)).map((s) => s.id));
+                fields += upload('Foto opcional', r.photo) + input('Telefone', 'phone', r.phone, 'tel', false) + input('Especialidades', 'specialty', r.specialty, 'text', false) + choices('Serviços', 'services', ui_pairs('services'), ui_S.services.filter((s) => list(s.staff).includes(r.id)).map((s) => s.id));
             return modal((r.id ? 'Editar · ' : 'Cadastrar · ') + records[key][0], fields, 'edit');
         }
         function settings() {
-            const c = S.c;
+            const c = ui_S.c;
             return `<form data-form="settings" class="stack"><div class="duo">${card('Barbearia', `<div class="stack">${input('Nome', 'name', c.name)}${input('WhatsApp', 'phone', c.phone, 'tel', false)}${input('Endereço', 'address', c.address, 'text', false)}${input('Rede social', 'social', c.social, 'url', false)}${upload('Logo original', c.logo)}<div class="wrap">${input('Destaque', 'color', c.color, 'color')}${input('Fundo', 'bg', c.bg, 'color')}${input('Superfícies', 'surface', c.surface, 'color')}</div>${choices('Formas de pagamento', 'methods', ui_methods, list(c.methods))}</div>`)}
  ${card('Dados no dispositivo', '<div class="stack"><p>O arquivo funciona sem internet. Os lançamentos ficam neste navegador, separados entre demonstração e uso pessoal.</p><p>Antes de trocar de aparelho, mover o HTML ou limpar o navegador, salve uma cópia. O arquivo de backup contém os dados do ambiente selecionado.</p>' + btn('backup', 'Salvar cópia', 'Download') + '<label>Restaurar cópia<input type="file" name="restore" accept=".json,application/json"></label>' + (demo() ? btn('resetDemo', 'Zerar demonstração', 'RotateCcw', 'danger') : '') + '</div>')}</div><div class="foot">${ui_submit('Salvar configurações', 'Save')}</div></form>`;
         }
         async function formRecord(fd, d) {
             var _b;
-            const key = S.page, r = key === 'settings' ? S.c : find(key, S.edit);
+            const key = ui_S.page, r = key === 'settings' ? ui_S.c : find(key, ui_S.edit);
             const file = fd.get('picture');
             let photo = (r === null || r === void 0 ? void 0 : r.photo) || (r === null || r === void 0 ? void 0 : r.logo) || '';
             if (d.removeImg)
@@ -55352,21 +55331,21 @@ It is disabled in production builds, so you don't need to worry about that.`);
             if (key === 'settings')
                 Object.assign(values, { logo: photo, methods: fd.getAll('methods') });
             if (key === 'staff')
-                Object.assign(values, { rate: ui_money(d.rate), services: fd.getAll('services'), photo });
+                Object.assign(values, { services: fd.getAll('services'), photo });
             if (key === 'services')
                 Object.assign(values, { price: ui_money(d.price), cost: ui_money(d.cost), minutes: +d.minutes, staff: fd.getAll('staff') });
             await api('save', values);
         }
         ; // ./finance.js
-        const method = () => ui_select('Forma de pagamento', 'method', list(S.c.methods));
+        const method = () => ui_select('Forma de pagamento', 'method', list(ui_S.c.methods));
         const rev = ['Cortes', 'Barbearia', 'Outros serviços', 'Produtos', 'Receitas adicionais'];
-        const finance_costs = ['Aluguel', 'Água', 'Energia', 'Internet', 'Produtos e materiais', 'Equipamentos', 'Manutenção', 'Marketing', 'Comissões externas', 'Outras despesas'];
+        const finance_costs = ['Aluguel', 'Água', 'Energia', 'Internet', 'Produtos e materiais', 'Equipamentos', 'Manutenção', 'Marketing', 'Outras despesas'];
         function checkout(extra = false) {
             let body = '';
             {
                 body += ui_select('Cliente', 'person', [['', 'Consumidor final'], ...ui_pairs('people')], '', false);
                 body += extra ? ui_select('Categoria', 'category', rev, 'Produtos') + input('Descrição', 'title') + duo(cash('Valor (R$)', 'gross'), cash('Custo (R$)', 'cost', 0, false)) :
-                    ui_select('Barbeiro', 'staff', ui_pairs('staff', true)) + choices('Serviços', 'services', S.services.filter((s) => s.active).map((s) => [s.id, s.name + ' · ' + fmt(s.price)]));
+                    ui_select('Barbeiro', 'staff', ui_pairs('staff', true)) + choices('Serviços', 'services', ui_S.services.filter((s) => s.active).map((s) => [s.id, s.name + ' · ' + fmt(s.price)]));
             }
             body += `<div id="original"></div>${cash('Desconto (R$)', 'discount', 0, false)}<div id="total"></div>
  ${duo(ui_select('Situação', 'situation', [['paid', 'Pago'], ['partial', 'Pagamento parcial'], ['pending', 'Pendente']]), method())}
@@ -55378,7 +55357,7 @@ It is disabled in production builds, so you don't need to worry about that.`);
             if (!form)
                 return;
             const f = new FormData(form);
-            const gross = S.popup === 'extra' ? ui_money(f.get('gross')) : ui_sum(f.getAll('services').map(id => find('services', String(id))), 'price');
+            const gross = ui_S.popup === 'extra' ? ui_money(f.get('gross')) : ui_sum(f.getAll('services').map(id => find('services', String(id))), 'price');
             const net = gross - ui_money(f.get('discount'));
             const status = f.get('situation');
             const field = form.elements.namedItem('received');
@@ -55395,111 +55374,83 @@ It is disabled in production builds, so you don't need to worry about that.`);
         }
         function finance() {
             if (!admin())
-                return card('Receber pagamentos', outstanding(S.sales));
+                return card('Receber pagamentos', outstanding(ui_S.sales));
             const m = calc();
-            const sales = S.sales.filter(between).reverse(), expenses = S.expenses.filter(between).reverse();
-            return periodBar() + kpis([['Faturamento', fmt(m.gross), 'Wallet'], ['Recebido no período', fmt(m.received), 'Banknote'], ['Lucro estimado', fmt(m.profit), 'TrendingUp'], ['Caixa · movimento', fmt(m.balance), 'Coins']]) +
-                card('Composição do resultado', `<div class="duo"><div>${ui_line('Custos dos serviços e produtos', fmt(m.cost))}${ui_line('Despesas operacionais', fmt(m.ops))}${ui_line('Comissões geradas', fmt(m.commission))}</div><div>${ui_line('Margem', m.margin.toFixed(2) + '%')}${ui_line('A receber das vendas', fmt(m.due))}${ui_line('Saldo acumulado de movimentos', fmt(ui_sum(S.payments, 'amount')))}</div></div>`) +
+            const sales = ui_S.sales.filter(between).reverse(), expenses = ui_S.expenses.filter(between).reverse();
+            return periodBar() + kpis([['Faturamento', fmt(m.gross), 'Wallet'], ['Recebido no período', fmt(m.received), 'Banknote'], ['Lucro estimado', fmt(m.profit), 'TrendingUp'], ['A receber', fmt(m.due), 'Clock']]) +
+                card('Composição do resultado', `<div class="duo"><div>${ui_line('Custos dos serviços e produtos', fmt(m.cost))}${ui_line('Despesas operacionais', fmt(m.ops))}</div><div>${ui_line('Margem', m.margin.toFixed(2) + '%')}${ui_line('Despesas totais', fmt(m.out))}</div></div>`) +
                 card('Receitas', table(['Data', 'Descrição', 'Cliente', 'Total', 'Recebido', 'Situação', ''], sales.map((r) => [br(r.day), esc(r.title), esc(who('people', r.person)), fmt(r.total), fmt(r.received), r.voidDay ? 'Estornada' : r.received === r.total ? 'Pago' : r.received ? 'Parcial' : 'Pendente', r.voidDay ? '' : btn('void', 'Estornar', '', 'danger mini', 'sale|' + r.id)])), btn('extra', 'Nova receita', 'Plus', 'mini')) +
                 card('Despesas', table(['Data', 'Descrição', 'Categoria', 'Valor', 'Pagamento', ''], expenses.map((r) => [br(r.day), esc(r.title), esc(r.category), fmt(r.amount), r.voidDay ? 'Estornada' : r.paidDay ? br(r.paidDay) : btn('payExpense', 'Pagar', '', 'mini', r.id), r.voidDay ? '' : btn('void', 'Estornar', '', 'danger mini', 'expense|' + r.id)])), btn('expense', 'Nova despesa', 'Plus', 'mini')) +
-                card('Valores a receber · todos os períodos', outstanding(S.sales));
-        }
-        function commissions() {
-            const rows = S.sales.filter((r) => valid(r) && r.commission && (!S.comFilter || r.staff === S.comFilter));
-            const total = ui_sum(rows, 'commission'), paid = ui_sum(rows.filter((r) => r.paidDay), 'commission');
-            return periodBar() + kpis([['Geradas', fmt(total), 'Coins'], ['Já pagas', fmt(paid), 'CircleCheck'], ['Pendentes', fmt(total - paid), 'Clock']]) + card('Comissões por atendimento', table(['Data', 'Barbeiro', 'Serviço', 'Comissão', 'Situação'], rows.map((r) => [br(r.day), esc(who('staff', r.staff)), esc(r.title), fmt(r.commission), r.paidDay ? 'Pago · ' + br(r.paidDay) : admin() ? btn('commission', 'Pagar', '', 'mini', r.id) : 'Pendente'])), mine() ? '' : ui_select('', 'comFilter', [['', 'Todos'], ...ui_pairs('staff')], S.comFilter || '', false));
-        }
-        function expected(drawer, m) {
-            return ui_sum(S.payments.filter((p) => p.drawer === drawer.id && p.method === m), 'amount') + (m === 'Dinheiro' ? drawer.initial : 0);
-        }
-        function drawer() {
-            const current = S.drawers.find((r) => !r.closed);
-            const rows = S.payments.filter((r) => current ? r.drawer === current.id : r.day === S.today);
-            const incomes = ui_sum(rows.filter((r) => r.amount > 0), 'amount'), out = -ui_sum(rows.filter((r) => r.amount < 0), 'amount');
-            return `<div class="toolbar">${current ? `<p>Aberto em ${dt(current.opened)}</p><div class="wrap">${btn('adjust', 'Sangria ou suprimento', 'ArrowUpDown')}${btn('closeDrawer', 'Fechar caixa', 'Lock', 'primary')}</div>` : `<p>Caixa fechado. Movimentos fora do turno continuam registrados.</p>${btn('open', 'Abrir caixa', 'Wallet', 'primary')}`}</div>` +
-                kpis([['Inicial', fmt(current === null || current === void 0 ? void 0 : current.initial), 'Wallet'], ['Entradas', fmt(incomes), 'ArrowDownLeft'], ['Saídas', fmt(out), 'ArrowUpRight'], ['Saldo', fmt(((current === null || current === void 0 ? void 0 : current.initial) || 0) + incomes - out), 'Banknote']]) +
-                (current ? card('Conferência por forma de pagamento', ui_methods.map(m => ui_line(m, fmt(expected(current, m)))).join('')) : '') +
-                card(current ? 'Movimentos do turno' : 'Movimentos de hoje', table(['Data e hora', 'Operação', 'Forma', 'Valor'], rows.reverse().map((p) => [dt(p.created), esc(p.type), esc(p.method), fmt(p.amount)]))) +
-                card('Histórico de fechamentos', table(['Abertura', 'Fechamento', 'Inicial', 'Diferença', ''], S.drawers.filter((r) => r.closed).reverse().map((r) => [dt(r.opened), dt(r.closed), fmt(r.initial), fmt(r.diff), btn('drawerDetail', 'Conferir', '', 'mini', r.id)])));
+                card('Valores a receber · todos os períodos', outstanding(ui_S.sales));
         }
         function financeDialog() {
-            var _b;
-            const a = S.popup, id = S.edit, r = find('sales', id), e = find('expenses', id);
-            if (a === 'drawerDetail') {
-                const dr = find('drawers', id);
-                return modal('Fechamento · ' + dt(dr.closed), table(['Forma', 'Esperado', 'Contado'], ui_methods.map(m => [m, fmt(JSON.parse(dr.expected)[m]), fmt(JSON.parse(dr.counted)[m])])) + ui_line('Diferença', fmt(dr.diff)) + esc(dr.notes));
-            }
+            const a = ui_S.popup, id = ui_S.edit, r = find('sales', id), e = find('expenses', id);
             if (a === 'expense')
-                return modal('Nova despesa', input('Descrição', 'title') + ui_select('Categoria', 'category', finance_costs) + duo(cash('Valor (R$)', 'amount'), input('Competência', 'day', S.today, 'date')) + duo(ui_select('Situação', 'paid', [['1', 'Paga hoje'], ['0', 'Pendente']]), method()) + ui_area('Observações', 'notes') + '<small>Registre comissões da equipe pela aba Comissões.</small>', a);
-            if (a === 'open')
-                return modal('Abertura de caixa', cash('Dinheiro inicial (R$)', 'amount', 0), a);
-            if (a === 'closeDrawer') {
-                const d = S.drawers.find((x) => !x.closed);
-                return modal('Conferência de caixa', ui_methods.map((m, i) => input(m + ' · esperado ' + fmt(expected(d, m)), 'count' + i, '', 'number', true, 'step=".01"')).join('') + ui_area('Observações', 'notes'), a, 'Fechar caixa');
+                return modal('Nova despesa', input('Descrição', 'title') + ui_select('Categoria', 'category', finance_costs) + duo(cash('Valor (R$)', 'amount'), input('Competência', 'day', ui_S.today, 'date')) + duo(ui_select('Situação', 'paid', [['1', 'Paga hoje'], ['0', 'Pendente']]), method()) + ui_area('Observações', 'notes'), a);
+            if (a === 'void') {
+                const [kind, key] = id.split('|');
+                const linked = kind === 'sale' && ui_S.payments.some((p) => p.sale === key && p.amount < 0);
+                return modal('Estornar lançamento', '<p>Confirme somente após a devolução dos pagamentos. O estorno será registrado com a data de hoje.</p>' + input('Motivo', 'reason', '', 'text', true, 'minlength="4"') + (linked ? '<label class="tick"><input type="checkbox" name="refundLinked" required>As saídas vinculadas também foram devolvidas pelos meios de pagamento originais.</label>' : ''), a, 'Confirmar estorno');
             }
-            if (a === 'adjust')
-                return modal('Movimentar dinheiro', ui_select('Tipo', 'type', ['Sangria', 'Suprimento']) + cash('Valor (R$)', 'amount') + ui_area('Observações', 'notes'), a);
-            if (a === 'void')
-                return modal('Estornar lançamento', '<p>O estorno desfaz o lançamento e registra a devolução dos pagamentos no caixa de hoje. Confirme somente após a devolução.</p>' + input('Motivo', 'reason', '', 'text', true, 'minlength="4"') + (((_b = find('sales', id.split('|')[1])) === null || _b === void 0 ? void 0 : _b.paidDay) ? '<label class="tick"><input type="checkbox" name="refundCommission" required>O profissional devolveu a comissão pelo mesmo meio de pagamento.</label>' : ''), a, 'Confirmar estorno');
             if (a === 'receive')
                 return modal('Receber pagamento', ui_line(r.title, fmt(r.total - r.received)) + cash('Recebimento (R$)', 'amount', r.total - r.received) + method(), a);
-            if (a === 'commission' || a === 'payExpense')
-                return modal('Registrar pagamento', ui_line((e === null || e === void 0 ? void 0 : e.title) || who('staff', r === null || r === void 0 ? void 0 : r.staff), fmt((e === null || e === void 0 ? void 0 : e.amount) || (r === null || r === void 0 ? void 0 : r.commission))) + method(), a);
+            if (a === 'payExpense')
+                return modal('Registrar pagamento', ui_line(e.title, fmt(e.amount)) + method(), a);
             return '';
         }
         function audit() {
-            return card('Últimas alterações', table(['Data e hora', 'Responsável', 'Operação', 'Detalhes'], S.audit.map((r) => [dt(r.created), r.user === 'public' ? 'Cliente' : esc(who('users', r.user)), esc(r.action), `<details><summary>Ver registro</summary><pre>${esc(r.target)}<br>${esc(JSON.stringify(JSON.parse(r.detail), null, 2))}</pre></details>`])));
+            return card('Últimas alterações', table(['Data e hora', 'Responsável', 'Operação', 'Detalhes'], ui_S.audit.map((r) => [dt(r.created), r.user === 'public' ? 'Cliente' : esc(who('users', r.user)), esc(r.action), `<details><summary>Ver registro</summary><pre>${esc(r.target)}<br>${esc(JSON.stringify(JSON.parse(r.detail), null, 2))}</pre></details>`])));
         }
         ; // ./main.js
         const nav = {
             dashboard: ['Visão geral', 'LayoutDashboard', dashboard], people: ['Clientes', 'Users', registry], services: ['Serviços', 'Scissors', registry], staff: ['Barbeiros', 'UserRound', registry],
-            finance: ['Financeiro', 'Wallet', finance], commission: ['Comissões', 'HandCoins', commissions], drawer: ['Caixa', 'Banknote', drawer], report: ['Relatórios', 'ChartColumn', report],
+            finance: ['Financeiro', 'Wallet', finance], report: ['Relatórios', 'ChartColumn', report],
             settings: ['Configurações', 'Settings', settings], audit: ['Histórico', 'History', audit]
         };
         function allowed() {
             return Object.keys(nav);
         }
         function dialog() {
-            switch (S.popup) {
+            switch (ui_S.popup) {
                 case 'edit': return edit();
-                case 'client': return management_history(find('people', S.edit));
+                case 'client': return management_history(find('people', ui_S.edit));
                 case 'extra':
-                case 'checkout': return checkout(S.popup === 'extra');
+                case 'checkout': return checkout(ui_S.popup === 'extra');
                 default: return financeDialog();
             }
         }
         function panel() {
-            const p = S.page, adminOnly = admin();
+            const p = ui_S.page, adminOnly = admin();
             const label = (k) => k === 'finance' && !adminOnly ? 'Pagamentos' : nav[k][0];
             const tabs = allowed().map(k => (k === 'finance' || k === 'settings' ? '<hr>' : '') + btn('go', label(k), nav[k][1], p === k ? 'active' : '', k)).join('');
             const actions = records[p] ? btn('new', 'Cadastrar', 'Plus', 'primary') : ['dashboard', 'finance'].includes(p) ? btn('checkout', 'Venda rápida', 'Banknote') + (p === 'dashboard' ? btn('expense', 'Nova despesa', 'Plus', 'primary') : '') : '';
-            const ready = p === 'dashboard' && (!S.services.length || !S.staff.length);
-            return `<div class="layout ${S.compact ? 'compact' : ''} ${S.menu ? 'menuOpen' : ''}">
+            const ready = p === 'dashboard' && (!ui_S.services.length || !ui_S.staff.length);
+            return `<div class="layout ${ui_S.compact ? 'compact' : ''} ${ui_S.menu ? 'menuOpen' : ''}">
  <aside>${ui_logo()}<nav>${tabs}</nav>
  <div class="asideEnd">${btn('mode', demo() ? 'Meus dados' : 'Demonstração', 'ArrowUpDown')}${btn('backup', 'Salvar cópia', 'Download')}</div></aside>
- ${S.menu ? '<button class="backdrop" data-a="menu" aria-label="Fechar menu"></button>' : ''}
- <main class="dashboard"><div class="bar"><div>${btn('menu', '', 'Menu', 'mobile ghost')}${btn('collapse', '', 'PanelLeft', 'desktop ghost')}<span>${esc(S.c.name)}</span></div><div>${btn('refresh', '', 'RefreshCw', 'ghost')}${avatar(S.u)}<div><b>${esc(S.u.name)}</b><small id="fio-status">${temporary() ? 'Sessão temporária' : window.fioStatus}</small></div></div></div>
- <div class="content"><div class="heading"><div><div class="kicker">${new Date(S.today + 'T12:00:00Z').toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Fortaleza' })}</div><h2>${label(p)}</h2></div><div class="wrap">${actions}</div></div>
+ ${ui_S.menu ? '<button class="backdrop" data-a="menu" aria-label="Fechar menu"></button>' : ''}
+ <main class="dashboard"><div class="bar"><div>${btn('menu', '', 'Menu', 'mobile ghost')}${btn('collapse', '', 'PanelLeft', 'desktop ghost')}<span>${esc(ui_S.c.name)}</span></div><div>${btn('refresh', '', 'RefreshCw', 'ghost')}${avatar(ui_S.u)}<div><b>${esc(ui_S.u.name)}</b><small id="fio-status">${temporary() ? 'Sessão temporária' : window.fioStatus}</small></div></div></div>
+ <div class="content"><div class="heading"><div><div class="kicker">${new Date(ui_S.today + 'T12:00:00Z').toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Fortaleza' })}</div><h2>${label(p)}</h2></div><div class="wrap">${actions}</div></div>
  ${ready ? `<div class="guide"><div>${icon('Store')}<b>Configure a venda rápida</b></div><div class="wrap">${btn('go', '1. Barbeiros', '', 'mini', 'staff')}${btn('go', '2. Serviços', '', 'mini', 'services')}</div></div>` : ''}
- ${temporary() ? `<div class="notice">O navegador bloqueou o armazenamento. Salve uma cópia antes de fechar.</div>` : ""}${nav[p][2]()}</div></main></div><div id="modal">${S.popup ? dialog() : ''}</div>`;
+ ${temporary() ? `<div class="notice">O navegador bloqueou o armazenamento. Salve uma cópia antes de fechar.</div>` : ""}${nav[p][2]()}</div></main></div><div id="modal">${ui_S.popup ? dialog() : ''}</div>`;
         }
         async function sync() {
             const r = await api('snapshot');
-            for (const key of ['audit', 'expenses', 'drawers', 'payments', 'users'])
-                delete S[key];
-            Object.assign(S, r);
+            for (const key of ['audit', 'expenses', 'payments', 'users'])
+                delete ui_S[key];
+            Object.assign(ui_S, r);
             theme();
-            if (!allowed().includes(S.page))
-                S.page = allowed()[0];
-            if (!S.from)
-                metrics_range('month', S.today);
-            if (!S.date)
-                S.date = S.today;
+            if (!allowed().includes(ui_S.page))
+                ui_S.page = allowed()[0];
+            if (!ui_S.from)
+                metrics_range('month', ui_S.today);
+            if (!ui_S.date)
+                ui_S.date = ui_S.today;
         }
         function pop(key = '', id = '') {
             var _b;
-            S.popup = key;
-            S.edit = id;
+            ui_S.popup = key;
+            ui_S.edit = id;
             const node = document.getElementById('modal');
             if (node) {
                 node.innerHTML = key ? dialog() : '';
@@ -55516,12 +55467,12 @@ It is disabled in production builds, so you don't need to worry about that.`);
                 root.innerHTML = panel();
                 const chart = document.getElementById('chart');
                 if (chart)
-                    draw(chart, chartData(), S.c.color);
+                    draw(chart, chartData(), ui_S.c.color);
             }
         }
         async function route() {
-            S.menu = false;
-            S.popup = '';
+            ui_S.menu = false;
+            ui_S.popup = '';
             try {
                 await sync();
                 render();
@@ -55531,16 +55482,16 @@ It is disabled in production builds, so you don't need to worry about that.`);
             }
         }
         async function saved(msg = 'Alterações salvas.') {
-            S.popup = '';
-            S.edit = '';
+            ui_S.popup = '';
+            ui_S.edit = '';
             await sync();
             render();
             toast(msg);
         }
         async function action(a, v, target) {
             if (a === 'refresh') {
-                if (S.period !== 'custom')
-                    S.from = '';
+                if (ui_S.period !== 'custom')
+                    ui_S.from = '';
                 return route();
             }
             if (a === 'close')
@@ -55549,36 +55500,34 @@ It is disabled in production builds, so you don't need to worry about that.`);
                 return backup();
             if (a === 'mode') {
                 await switchMode();
-                S.from = '';
-                S.page = 'dashboard';
-                S.comFilter = '';
+                ui_S.from = '';
+                ui_S.page = 'dashboard';
                 await route();
                 return;
             }
             if (a === 'resetDemo') {
                 if (await resetDemo()) {
-                    S.from = '';
-                    S.page = 'dashboard';
-                    S.comFilter = '';
+                    ui_S.from = '';
+                    ui_S.page = 'dashboard';
                     await saved('Demonstração zerada.');
                 }
                 return;
             }
             if (a === 'go') {
-                S.page = v;
-                S.menu = false;
-                S.popup = '';
+                ui_S.page = v;
+                ui_S.menu = false;
+                ui_S.popup = '';
                 window.scrollTo(0, 0);
             }
             else if (a === 'collapse')
-                S.compact = !S.compact;
+                ui_S.compact = !ui_S.compact;
             else if (a === 'menu')
-                S.menu = !S.menu;
+                ui_S.menu = !ui_S.menu;
             else if (a === 'period') {
                 if (v === 'custom')
-                    S.period = 'custom';
+                    ui_S.period = 'custom';
                 else
-                    metrics_range(v, S.today);
+                    metrics_range(v, ui_S.today);
             }
             else if (a === 'pdf')
                 return downloadPDF();
@@ -55593,13 +55542,13 @@ It is disabled in production builds, so you don't need to worry about that.`);
             render();
         }
         async function submitForm(form) {
-            const k = form.dataset.form, fd = new FormData(form), d = Object.fromEntries(fd), id = S.edit;
+            const k = form.dataset.form, fd = new FormData(form), d = Object.fromEntries(fd), id = ui_S.edit;
             switch (k) {
                 case 'dates':
                     if (d.to < d.from || Date.parse(d.to) - Date.parse(d.from) > 86400000 * 3660)
                         throw Error('Escolha um período de até dez anos.');
-                    S.from = d.from;
-                    S.to = d.to;
+                    ui_S.from = d.from;
+                    ui_S.to = d.to;
                     render();
                     return;
                 case 'settings':
@@ -55611,17 +55560,14 @@ It is disabled in production builds, so you don't need to worry about that.`);
                     const max = ui_money(form.elements.namedItem('received').max);
                     if (d.situation === 'partial' && (!received || received >= max))
                         throw Error('Informe um valor parcial menor que o total.');
-                    await api('sell', Object.assign(Object.assign({}, d), { kind: S.popup === 'extra' ? 'extra' : 'service', services: fd.getAll('services'), cost: ui_money(d.cost), gross: ui_money(d.gross), received, discount: ui_money(d.discount) }));
+                    await api('sell', Object.assign(Object.assign({}, d), { kind: ui_S.popup === 'extra' ? 'extra' : 'service', services: fd.getAll('services'), cost: ui_money(d.cost), gross: ui_money(d.gross), received, discount: ui_money(d.discount) }));
                     break;
                 }
                 case 'void': {
                     const [kind, key] = id.split('|');
-                    await api('void', { id: key, kind, reason: d.reason, refundCommission: !!d.refundCommission });
+                    await api('void', { id: key, kind, reason: d.reason, refundLinked: !!d.refundLinked });
                     break;
                 }
-                case 'closeDrawer':
-                    await api('close', { counted: Object.fromEntries(ui_methods.map((m, i) => [m, ui_money(d['count' + i])])), notes: d.notes });
-                    break;
                 default: await api(k, Object.assign(Object.assign({}, d), { id, amount: ui_money(d.amount), paid: d.paid === '1' }));
             }
             await saved();
@@ -55662,15 +55608,14 @@ It is disabled in production builds, so you don't need to worry about that.`);
                     el.value = '';
                     run(async () => {
                         if (await restore(file)) {
-                            S.comFilter = '';
-                            S.from = '';
+                            ui_S.from = '';
                             await saved('Cópia restaurada.');
                         }
                     });
                     return;
                 }
-                if (n === 'comFilter' || n === 'report') {
-                    S[n] = n === 'report' ? Number(v) : v;
+                if (n === 'report') {
+                    ui_S.report = Number(v);
                     render();
                     return;
                 }
@@ -55687,7 +55632,7 @@ It is disabled in production builds, so you don't need to worry about that.`);
                     updateCheckout();
             }
             function key(e) {
-                if (e.key === 'Escape' && S.popup)
+                if (e.key === 'Escape' && ui_S.popup)
                     pop();
             }
             root.addEventListener('click', click);
